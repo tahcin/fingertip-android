@@ -131,8 +131,11 @@ class FingerTracker(
             // Some GPUs (and emulators) create the GPU delegate but fail at inference: switch to CPU once.
             if (delegate != "GPU") throw e
             Log.w("Fingertip", "GPU inference failed, switching to CPU", e)
-            landmarker.close()
             delegate = "CPU"
+            try {
+                landmarker.close()
+            } catch (_: Exception) {
+            }
             landmarker = make(context, Delegate.CPU)
             landmarker.detectForVideo(image, ts)
         }

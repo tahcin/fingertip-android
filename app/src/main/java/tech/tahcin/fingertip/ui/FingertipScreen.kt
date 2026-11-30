@@ -30,7 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -66,21 +66,26 @@ import tech.tahcin.fingertip.Badge
 import tech.tahcin.fingertip.UiState
 import kotlin.math.min
 
-private val Bg = Color(0xFF15130F)
-private val Surface = Color(0xFF221F19)
-private val Line = Color(0xFF3A352C)
-private val Ink = Color(0xFFF4EBDD)
-private val Muted = Color(0xFFB9AE9C)
-private val Amber = Color(0xFFFFC44D)
-private val Leaf = Color(0xFF7BD389)
-private val Sky = Color(0xFF8FC1FF)
-private val Coral = Color(0xFFFF8A65)
+// The web app's palette: white, ink, and signal yellow for Talk and the guided target.
+private val Bg = Color(0xFFFFFFFF)
+private val Surface = Color(0xFFF4F5F7)
+private val Line = Color(0xFFD5D8DF)
+private val Ink = Color(0xFF0B0D12)
+private val Muted = Color(0xFF454B57)
+private val Signal = Color(0xFFFFD60A)
+private val DeviceFg = Color(0xFF0A5C36)
+private val DeviceBg = Color(0xFFE3F3EA)
+private val CloudFg = Color(0xFF1E3FAE)
+private val CloudBg = Color(0xFFE7ECFD)
+private val RulesFg = Color(0xFF5B2A86)
+private val RulesBg = Color(0xFFF1EAFA)
+private val ErrorFg = Color(0xFFB42318)
 
 @Composable
 fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val camera by hasCamera.collectAsState()
-    MaterialTheme(colorScheme = darkColorScheme(primary = Amber, background = Bg, surface = Surface, onSurface = Ink, onBackground = Ink)) {
+    MaterialTheme(colorScheme = lightColorScheme(primary = Ink, background = Bg, surface = Surface, onSurface = Ink, onBackground = Ink)) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -100,7 +105,7 @@ fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: 
                 Controls(vm, ui)
                 Ledger(ui)
                 Panels(vm, ui)
-                if (ui.status.isNotBlank()) Text(ui.status, color = Coral, fontSize = 14.sp)
+                if (ui.status.isNotBlank()) Text(ui.status, color = ErrorFg, fontSize = 15.sp)
             }
         }
     }
@@ -110,9 +115,9 @@ fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: 
 private fun Header(ui: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(14.dp).clip(CircleShape).background(Amber))
+            Box(Modifier.size(16.dp).clip(CircleShape).background(Signal).border(2.dp, Ink, CircleShape))
             Spacer(Modifier.width(10.dp))
-            Text("Fingertip", color = Ink, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+            Text("Fingertip", color = Ink, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
         }
         val nano = when {
             ui.nano == "available" -> "Gemini Nano ready"
@@ -122,8 +127,8 @@ private fun Header(ui: UiState) {
             else -> "No Gemini Nano on this phone, using cloud"
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip(if (ui.online) "Online" else "Offline", if (ui.online) Leaf else Amber)
-            Chip(nano, if (ui.nano == "available") Leaf else Muted)
+            Chip(if (ui.online) "Online" else "Offline", if (ui.online) DeviceFg else ErrorFg)
+            Chip(nano, if (ui.nano == "available") DeviceFg else CloudFg)
             if (ui.ready) Chip("Hand tracking ${ui.fps} fps", Muted)
         }
     }
@@ -137,7 +142,7 @@ private fun Chip(text: String, dot: Color) {
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
         Spacer(Modifier.width(8.dp))
-        Text(text, color = Ink, fontSize = 14.sp)
+        Text(text, color = Ink, fontSize = 15.sp)
     }
 }
 
@@ -204,9 +209,12 @@ private fun CameraView(vm: AppModel, ui: UiState) {
                     val isH = s.hover?.id == b.id
                     val tl = Offset(ox + x0 * w, oy + y0 * h)
                     val sz = Size((x1 - x0) * w, (y1 - y0) * h)
-                    val color = if (isT) Coral else if (isH) Leaf else Color.White.copy(alpha = 0.85f)
-                    if (isT || isH) drawRoundRect(color.copy(alpha = 0.22f), tl, sz, CornerRadius(8f))
-                    drawRoundRect(color, tl, sz, CornerRadius(8f), style = Stroke(if (isT || isH) 5f else 2.5f))
+                    val color = if (isT) Signal else if (isH) Color(0xFF2EBD6B) else Color.White.copy(alpha = 0.9f)
+                    if (isT || isH) {
+                        drawRoundRect(color.copy(alpha = 0.28f), tl, sz, CornerRadius(8f))
+                        drawRoundRect(Ink, tl, sz, CornerRadius(8f), style = Stroke(9f))
+                    }
+                    drawRoundRect(color, tl, sz, CornerRadius(8f), style = Stroke(if (isT || isH) 6f else 2.5f))
                 }
                 m.display?.let { d ->
                     drawRect(
@@ -219,7 +227,7 @@ private fun CameraView(vm: AppModel, ui: UiState) {
             }
             s.reading?.let { r ->
                 val c = Offset(ox + r.x * w, oy + r.y * h)
-                drawCircle(Amber, 16f, c)
+                drawCircle(Signal, 16f, c)
                 drawCircle(Color(0xFF1A1A1A), 16f, c, style = Stroke(4f))
             }
         }
@@ -233,9 +241,9 @@ private fun CameraView(vm: AppModel, ui: UiState) {
         if (hint != null) {
             Text(
                 hint,
-                color = Ink, fontSize = 16.sp,
+                color = Color.White, fontSize = 17.sp,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
-                    .clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.6f))
+                    .clip(RoundedCornerShape(10.dp)).background(Ink.copy(alpha = 0.8f))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
@@ -251,7 +259,7 @@ private fun NowLabel(ui: UiState) {
         else -> "Say: map this"
     }
     // Speech already announces keys, so this label is not a live region (TalkBack would say it twice).
-    Text(text, color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, lineHeight = 36.sp, modifier = Modifier.fillMaxWidth())
+    Text(text, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold, lineHeight = 38.sp, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -268,9 +276,9 @@ private fun Steps(ui: UiState, onNext: () -> Unit, onStop: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(28.dp).clip(CircleShape).background(if (i == ui.stepIndex) Coral else if (i < ui.stepIndex) Leaf else Line),
+                    Modifier.size(28.dp).clip(CircleShape).background(if (i == ui.stepIndex) Signal else if (i < ui.stepIndex) DeviceBg else Line),
                     contentAlignment = Alignment.Center,
-                ) { Text("${i + 1}", color = Bg, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                ) { Text("${i + 1}", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                 Spacer(Modifier.width(10.dp))
                 Text(s.label, color = if (i < ui.stepIndex) Muted else Ink, fontSize = 20.sp)
             }
@@ -289,7 +297,7 @@ private fun Controls(vm: AppModel, ui: UiState) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (ui.caption.isNotBlank()) {
             Text(
-                ui.caption, color = Muted, fontSize = 17.sp, lineHeight = 24.sp,
+                ui.caption, color = Ink, fontSize = 19.sp, lineHeight = 26.sp,
                 // TalkBack users hear the same words from the app's own speech, so this is not a live region.
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -302,7 +310,7 @@ private fun Controls(vm: AppModel, ui: UiState) {
                 ui.busy == "map" -> "Reading every key"
                 else -> "Talk"
             },
-            primary = true, enabled = ui.ready, height = 96, onClick = vm::talk,
+            signal = true, enabled = ui.ready, height = 104, onClick = vm::talk,
         )
         if (ui.heard.isNotBlank()) Text("You said: \"${ui.heard}\"", color = Muted, fontSize = 15.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -323,7 +331,7 @@ private fun Controls(vm: AppModel, ui: UiState) {
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { vm.handleUtterance(ui.goal) }),
-            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Amber, unfocusedBorderColor = Line),
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Ink, unfocusedBorderColor = Line),
             modifier = Modifier.fillMaxWidth(),
         )
         BigButton("Go", enabled = ui.ready && ui.goal.isNotBlank() && !busy, onClick = { vm.handleUtterance(ui.goal) })
@@ -363,7 +371,7 @@ private fun Panels(vm: AppModel, ui: UiState) {
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { if (code.length == 6) vm.loadCode(code) }),
-            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Amber, unfocusedBorderColor = Line),
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Ink, unfocusedBorderColor = Line),
             modifier = Modifier.fillMaxWidth(),
         )
         BigButton("Load a share code", enabled = ui.ready && code.length == 6 && ui.busy == null, onClick = { vm.loadCode(code) })
@@ -371,15 +379,26 @@ private fun Panels(vm: AppModel, ui: UiState) {
 }
 
 @Composable
-private fun BigButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), primary: Boolean = false, enabled: Boolean = true, height: Int = 64, onClick: () -> Unit) {
+private fun BigButton(
+    text: String,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    primary: Boolean = false,
+    signal: Boolean = false,
+    enabled: Boolean = true,
+    height: Int = 64,
+    onClick: () -> Unit,
+) {
     Button(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
-        colors = if (primary) {
-            ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Bg, disabledContainerColor = Line, disabledContentColor = Muted)
+        border = if (!primary && !signal) androidx.compose.foundation.BorderStroke(2.dp, if (enabled) Ink else Line) else null,
+        colors = if (signal) {
+            ButtonDefaults.buttonColors(containerColor = Signal, contentColor = Ink, disabledContainerColor = Line, disabledContentColor = Muted)
+        } else if (primary) {
+            ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Color.White, disabledContainerColor = Line, disabledContentColor = Muted)
         } else {
-            ButtonDefaults.buttonColors(containerColor = Surface, contentColor = Ink, disabledContainerColor = Surface, disabledContentColor = Muted.copy(alpha = 0.6f))
+            ButtonDefaults.buttonColors(containerColor = Bg, contentColor = Ink, disabledContainerColor = Bg, disabledContentColor = Muted.copy(alpha = 0.6f))
         },
         modifier = modifier.heightIn(min = height.dp),
     ) { Text(text, fontSize = if (height > 64) 26.sp else 20.sp, fontWeight = FontWeight.SemiBold) }
@@ -387,16 +406,17 @@ private fun BigButton(text: String, modifier: Modifier = Modifier.fillMaxWidth()
 
 @Composable
 private fun SourceBadge(badge: Badge) {
-    val (label, color) = when (badge) {
-        Badge.IN_CLOUD -> "In cloud" to Sky
-        Badge.ON_DEVICE -> "On device, Gemini Nano" to Leaf
-        Badge.RULES -> "Rules, on device" to Coral
-        Badge.DEVICE_ONLY -> "On device, no model" to Amber
+    val (label, colors) = when (badge) {
+        Badge.IN_CLOUD -> "Cloud Gemini" to (CloudFg to CloudBg)
+        Badge.ON_DEVICE -> "Gemini Nano, on device" to (DeviceFg to DeviceBg)
+        Badge.RULES -> "Rules, on device" to (RulesFg to RulesBg)
+        Badge.DEVICE_ONLY -> "On device, no model" to (Ink to Color(0xFFE2E5EB))
     }
+    val (fg, bg) = colors
     Text(
         label,
-        color = Bg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(color).padding(horizontal = 10.dp, vertical = 3.dp),
+        color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 3.dp),
     )
 }
 
@@ -424,7 +444,7 @@ private fun LedgerRow(badge: Badge, what: String, ms: Long?, sent: String) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         SourceBadge(badge)
-        Text(what + (ms?.let { " (%.1f s)".format(it / 1000f) } ?: ""), color = Ink, fontSize = 16.sp)
+        Text(what + (ms?.let { " (%.1f s)".format(it / 1000f) } ?: ""), color = Ink, fontSize = 17.sp)
         Text("Sent: $sent", color = Muted, fontSize = 14.sp)
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(Line))

@@ -31,7 +31,7 @@ import tech.tahcin.fingertip.core.PanelMap
 import tech.tahcin.fingertip.core.Sound
 import tech.tahcin.fingertip.core.Source
 import tech.tahcin.fingertip.core.Speaker
-import tech.tahcin.fingertip.core.align
+import tech.tahcin.fingertip.core.alignAcrossDevices
 import tech.tahcin.fingertip.core.checkPlan
 import tech.tahcin.fingertip.core.decodeGray
 import tech.tahcin.fingertip.core.encodeGray
@@ -454,7 +454,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val e = engine ?: return
         val frameNow = e.latestFrame ?: return say("The camera is not ready yet.")
         val t0 = SystemClock.elapsedRealtime()
-        val a = withContext(Dispatchers.Default) { align(decodeGray(p.ref), grayFrom(frameNow)) }
+        val a = withContext(Dispatchers.Default) { alignAcrossDevices(decodeGray(p.ref), grayFrom(frameNow)) }
         val moved = PanelMap(
             p.map.name,
             p.map.buttons.map { Button(it.id, it.label, moveBox(it.box, a)) },
@@ -466,7 +466,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         currentSaved = p
         ui.update { it.copy(map = moved, shareCode = null, canShare = true) }
         val pct = (a.confidence * 100).roundToInt()
-        addLog("Found the saved ${p.name.lowercase()} in the camera view (match $pct%)", Badge.DEVICE_ONLY, SystemClock.elapsedRealtime() - t0, "Nothing")
+        addLog("Found the saved ${p.name.lowercase()} (${keys(p.map.buttons.size)}) in the camera view (match $pct%)", Badge.DEVICE_ONLY, SystemClock.elapsedRealtime() - t0, "Nothing")
         if (a.confidence < 0.3) say("I loaded your ${p.name}, but I cannot see it clearly. Point the camera at it, or map it again.")
         else say("${p.name} loaded, no new photo needed. Hover a finger over it.")
     }

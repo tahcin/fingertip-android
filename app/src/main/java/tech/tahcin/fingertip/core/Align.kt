@@ -84,8 +84,8 @@ private fun score(ref: FloatArray, cur: FloatArray, w: Int, h: Int, s: Double, t
     return if (va > 0 && vb > 0) cov / sqrt(va * vb) else -1.0
 }
 
-/** Shift is in normalised image units. */
-data class Alignment(val scale: Double, val tx: Double, val ty: Double, val confidence: Double)
+/** Shift is in normalised image units. [scaleY] differs from [scale] only for cross-device matches. */
+data class Alignment(val scale: Double, val tx: Double, val ty: Double, val confidence: Double, val scaleY: Double = scale)
 
 fun align(refGray: IntArray, curGray: IntArray, w: Int = REF_W, h: Int = REF_H): Alignment {
     val e1 = edges(refGray, w, h)
@@ -120,6 +120,93 @@ fun align(refGray: IntArray, curGray: IntArray, w: Int = REF_W, h: Int = REF_H):
 
 /** Moves a normalised [ymin, xmin, ymax, xmax] box by an alignment. */
 fun moveBox(b: FloatArray, a: Alignment): FloatArray {
-    fun f(v: Float, t: Double) = min(1.0, max(0.0, (v - 0.5) * a.scale + 0.5 + t)).toFloat()
-    return floatArrayOf(f(b[0], a.ty), f(b[1], a.tx), f(b[2], a.ty), f(b[3], a.tx))
+    fun f(v: Float, s: Double, t: Double) = min(1.0, max(0.0, (v - 0.5) * s + 0.5 + t)).toFloat()
+    return floatArrayOf(f(b[0], a.scaleY, a.ty), f(b[1], a.scale, a.tx), f(b[2], a.scaleY, a.ty), f(b[3], a.scale, a.tx))
+}
+
+// ---------- Cross-device matching (Android addition) ----------
+// Both thumbnails are the whole frame squeezed to 160x90, so a panel saved from a 16:9 webcam or a portrait
+// photo and seen again through a 3:4 portrait phone camera is stretched differently on each side. The search
+// above only tries one shared scale near 1, so here x and y scale separately over a wide range (0.4 to 2.0),
+// coarse at quarter resolution, then refined at half and full resolution.
+
+private fun score2(ref: FloatArray, cur: FloatArray, w: Int, h: Int, sx: Double, sy: Double, tx: Int, ty: Int, step: Int): Double {
+    var sr = 0.0; var sc = 0.0; var srr = 0.0; var scc = 0.0; var src = 0.0; var n = 0
+    val cx = w / 2.0
+    val cy = h / 2.0
+    var y = 1
+    while (y < h - 1) {
+        val Y = ((y - cy) * sy + cy + ty).roundToInt()
+        if (Y >= 1 && Y < h - 1) {
+            var x = 1
+            while (x < w - 1) {
+                val X = ((x - cx) * sx + cx + tx).roundToInt()
+                if (X >= 1 && X < w - 1) {
+                    val a = ref[y * w + x].toDouble()
+                    val b = cur[Y * w + X].toDouble()
+                    sr += a; sc += b; srr += a * a; scc += b * b; src += a * b; n++
+                }
+                x += step
+            }
+        }
+        y += step
+    }
+    if (n < (w * h).toDouble() / (step * step) / 4) return -1.0
+    val cov = src / n - (sr / n) * (sc / n)
+    val va = srr / n - (sr / n) * (sr / n)
+    val vb = scc / n - (sc / n) * (sc / n)
+    return if (va > 0 && vb > 0) cov / sqrt(va * vb) else -1.0
+}
+
+/** Same as [align], then a wider anisotropic search when the plain match is weak. Returns the better one. */
+fun alignAcrossDevices(refGray: IntArray, curGray: IntArray, w: Int = REF_W, h: Int = REF_H): Alignment {
+    val plain = align(refGray, curGray, w, h)
+    if (plain.confidence >= 0.6) return plain
+    val wide = wideAlign(refGray, curGray, w, h)
+    return if (wide.confidence >= plain.confidence) wide else plain
+}
+
+internal fun wideAlign(refGray: IntArray, curGray: IntArray, w: Int = REF_W, h: Int = REF_H): Alignment {
+    val e1 = edges(refGray, w, h)
+    val e2 = edges(curGray, w, h)
+    val h1 = downsample(e1, w, h); val h2 = downsample(e2, w, h)
+    val hw = w shr 1; val hh = h shr 1
+    val q1 = downsample(h1, hw, hh); val q2 = downsample(h2, hw, hh)
+    val qw = hw shr 1; val qh = hh shr 1
+    // Coarse: quarter resolution (40x22).
+    var bsx = 1.0; var bsy = 1.0; var btx = 0; var bty = 0; var bc = -2.0
+    val scales = generateSequence(0.4) { it * 1.12 }.takeWhile { it <= 2.05 }.toList()
+    for (sx in scales) for (sy in scales) {
+        if (sy / sx > 3.0 || sx / sy > 3.0) continue
+        for (ty in -(qh * 0.6).roundToInt()..(qh * 0.6).roundToInt() step 2) for (tx in -(qw * 0.6).roundToInt()..(qw * 0.6).roundToInt() step 2) {
+            val c = score2(q1, q2, qw, qh, sx, sy, tx, ty, 1)
+            if (c > bc) { bsx = sx; bsy = sy; btx = tx; bty = ty; bc = c }
+        }
+    }
+    // Refine at half, then full resolution.
+    var res = Triple(hw, hh, 2)
+    var sx0 = bsx; var sy0 = bsy; var tx0 = btx * 2; var ty0 = bty * 2
+    for (level in 0..1) {
+        val (lw, lh) = res.first to res.second
+        val r1 = if (level == 0) h1 else e1
+        val r2 = if (level == 0) h2 else e2
+        var best = -2.0
+        var nsx = sx0; var nsy = sy0; var ntx = tx0; var nty = ty0
+        val span = if (level == 0) 5 else 2
+        for (dsx in -span..span) for (dsy in -span..span) {
+            val sx = sx0 * (1 + dsx * 0.02)
+            val sy = sy0 * (1 + dsy * 0.02)
+            for (ty in ty0 - 3..ty0 + 3) for (tx in tx0 - 3..tx0 + 3) {
+                val c = score2(r1, r2, lw, lh, sx, sy, tx, ty, 1)
+                if (c > best) { best = c; nsx = sx; nsy = sy; ntx = tx; nty = ty }
+            }
+        }
+        sx0 = nsx; sy0 = nsy
+        if (level == 0) {
+            tx0 = ntx * 2; ty0 = nty * 2; res = Triple(w, h, 1)
+        } else {
+            tx0 = ntx; ty0 = nty; bc = best
+        }
+    }
+    return Alignment(sx0, tx0.toDouble() / w, ty0.toDouble() / h, max(0.0, bc), sy0)
 }
