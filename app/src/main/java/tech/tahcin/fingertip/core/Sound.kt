@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Process
+import android.util.Log
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -120,24 +121,11 @@ class Sound {
     private fun loop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(rate)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                    .build(),
-            )
-            .setBufferSizeInBytes(maxOf(minBuf, 4 * 1024))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            .build()
+        // Low-latency mode first; some devices (and emulators) refuse it, so fall back to a plain track.
+        val track = makeTrack(minBuf, lowLatency = true) ?: makeTrack(minBuf, lowLatency = false) ?: run {
+            Log.w("Fingertip", "No audio output; earcons and guidance beeps are off")
+            return
+        }
         track.play()
         val frames = 240 // 5 ms
         val out = ShortArray(frames * 2)
@@ -164,6 +152,30 @@ class Sound {
             track.stop()
             track.release()
         }
+    }
+
+    private fun makeTrack(minBuf: Int, lowLatency: Boolean): AudioTrack? = try {
+        AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(rate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(maxOf(minBuf, 4 * 1024))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .apply { if (lowLatency) setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
+            .build()
+    } catch (e: Exception) {
+        Log.w("Fingertip", "AudioTrack (lowLatency=$lowLatency) failed", e)
+        null
     }
 
     /** Parking-sensor beeps: faster and higher as the finger gets closer; panned toward the target. */

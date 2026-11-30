@@ -54,6 +54,8 @@ data class UiState(
     val announce: String = "",
 )
 
+private fun keys(n: Int) = if (n == 1) "one button" else "$n buttons"
+
 class AppModel(app: Application) : AndroidViewModel(app) {
     val ui = MutableStateFlow(UiState())
     val frame = MutableStateFlow<FrameState?>(null)
@@ -149,13 +151,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 prefs.edit().putString("lastMap", m.toJson()).apply()
                 ui.update { it.copy(map = m) }
                 addLog(
-                    "Mapped ${m.buttons.size} buttons on the ${m.name.lowercase()}",
+                    "Mapped ${keys(m.buttons.size)} on the ${m.name.lowercase()}",
                     m.source.badge(),
                     m.ms,
                     if (m.source == Source.IN_CLOUD) "One photo of the panel" else "Nothing",
                 )
                 sound.earcon(Earcon.MAPPED)
-                say("${m.name}. ${m.buttons.size} buttons found. Slide your finger over the panel.")
+                say("${m.name}. ${keys(m.buttons.size).replaceFirstChar { it.uppercase() }} found. Slide your finger over the panel.")
             } catch (ex: Exception) {
                 Log.w("Fingertip", "map failed", ex)
                 sound.earcon(Earcon.ERROR)

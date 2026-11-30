@@ -102,12 +102,19 @@ class Engine(
         }
     }
 
-    /** Called on the camera thread for every upright frame. */
-    @Synchronized
+    /**
+     * Called on the camera thread for every upright frame. Hand detection runs outside the lock so the
+     * UI thread never waits on a slow frame.
+     */
     fun onFrame(frame: Bitmap) {
         latestFrame = frame
         val now = SystemClock.elapsedRealtime()
         val reading = if (paused) null else tracker.detect(frame, now)
+        process(frame, now, reading)
+    }
+
+    @Synchronized
+    private fun process(frame: Bitmap, now: Long, reading: FingerReading?) {
         if (reading != null) detectSum += reading.detectMs
         frames++
         if (now - fpsAt > 1000) {

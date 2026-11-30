@@ -76,7 +76,7 @@ private class OneEuro(var minCutoff: Float, var beta: Float, private val dCutoff
 }
 
 class FingerTracker(
-    context: Context,
+    private val context: Context,
     /** Project the pointer this many pixels beyond the fingertip, so it sits where the pad touches. */
     private val tipOffsetPx: Float = 10f,
     minCutoff: Float = 1.0f,
@@ -85,7 +85,7 @@ class FingerTracker(
 ) {
     var delegate = "GPU"
         private set
-    private val landmarker: HandLandmarker = try {
+    private var landmarker: HandLandmarker = try {
         make(context, Delegate.GPU)
     } catch (e: Throwable) {
         Log.w("Fingertip", "GPU delegate failed, using CPU", e)
@@ -124,7 +124,18 @@ class FingerTracker(
         lastTs = ts
 
         val t0 = SystemClock.elapsedRealtime()
-        val res = landmarker.detectForVideo(BitmapImageBuilder(frame).build(), ts)
+        val image = BitmapImageBuilder(frame).build()
+        val res = try {
+            landmarker.detectForVideo(image, ts)
+        } catch (e: Exception) {
+            // Some GPUs (and emulators) create the GPU delegate but fail at inference: switch to CPU once.
+            if (delegate != "GPU") throw e
+            Log.w("Fingertip", "GPU inference failed, switching to CPU", e)
+            landmarker.close()
+            delegate = "CPU"
+            landmarker = make(context, Delegate.CPU)
+            landmarker.detectForVideo(image, ts)
+        }
         val detectMs = SystemClock.elapsedRealtime() - t0
 
         val lm = res.landmarks().firstOrNull()
