@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "114995271575",
+    "project_id": "decoy-hybrid",
+    "storage_bucket": "decoy-hybrid.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:114995271575:android:d37a8d15926ead749ad6d2",
+        "android_client_info": {
+          "package_name": "tech.tahcin.fingertip"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAEZ2BnNEiJRDlWhQ7vPBwbJKp3kSY5oxg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
