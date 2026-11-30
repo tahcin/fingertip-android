@@ -34,6 +34,9 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +55,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -73,7 +77,7 @@ private val Sky = Color(0xFF8FC1FF)
 private val Coral = Color(0xFFFF8A65)
 
 @Composable
-fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: () -> Unit, onSpeak: () -> Unit) {
+fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val camera by hasCamera.collectAsState()
     MaterialTheme(colorScheme = darkColorScheme(primary = Amber, background = Bg, surface = Surface, onSurface = Ink, onBackground = Ink)) {
@@ -92,9 +96,10 @@ fun FingertipScreen(vm: AppModel, hasCamera: StateFlow<Boolean>, onAllowCamera: 
             } else {
                 CameraView(vm, ui)
                 NowLabel(ui)
-                if (ui.steps.isNotEmpty()) Steps(ui, onNext = vm::advance, onStop = vm::cancelTask)
-                Controls(vm, ui, onSpeak)
+                if (ui.steps.isNotEmpty()) Steps(ui, onNext = vm::advance, onStop = vm::stop)
+                Controls(vm, ui)
                 Ledger(ui)
+                Panels(vm, ui)
                 if (ui.status.isNotBlank()) Text(ui.status, color = Coral, fontSize = 14.sp)
             }
         }
@@ -220,7 +225,8 @@ private fun CameraView(vm: AppModel, ui: UiState) {
         }
         val hint = when {
             ui.busy == "map" -> "Reading every button"
-            ui.ready && ui.map == null -> "Point the camera at the panel, then press Map"
+            ui.busy == "load" -> "Loading the shared panel"
+            ui.ready && ui.map == null -> "Point the camera at the panel, press Talk, say: map this"
             !ui.ready -> "Starting the camera"
             else -> null
         }
@@ -239,10 +245,10 @@ private fun CameraView(vm: AppModel, ui: UiState) {
 @Composable
 private fun NowLabel(ui: UiState) {
     val text = ui.hover?.label ?: when {
-        ui.handSeen && ui.map != null -> "Between buttons"
-        ui.handSeen -> "Hand found"
-        ui.map != null -> "Slide a finger over the panel"
-        else -> " "
+        ui.handSeen && ui.map != null -> "Between keys"
+        ui.handSeen -> "Finger found"
+        ui.map != null -> "Hover a finger just above the panel"
+        else -> "Say: map this"
     }
     // Speech already announces keys, so this label is not a live region (TalkBack would say it twice).
     Text(text, color = Ink, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, lineHeight = 36.sp, modifier = Modifier.fillMaxWidth())
@@ -277,49 +283,95 @@ private fun Steps(ui: UiState, onNext: () -> Unit, onStop: () -> Unit) {
 }
 
 @Composable
-private fun Controls(vm: AppModel, ui: UiState, onSpeak: () -> Unit) {
+private fun Controls(vm: AppModel, ui: UiState) {
     val busy = ui.busy != null
     val mapped = ui.map != null
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (ui.caption.isNotBlank()) {
+            Text(
+                ui.caption, color = Muted, fontSize = 17.sp, lineHeight = 24.sp,
+                // TalkBack users hear the same words from the app's own speech, so this is not a live region.
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         BigButton(
             when {
-                ui.busy == "map" -> "Mapping"
-                mapped -> "Map again"
-                else -> "Map the panel"
+                ui.listening -> "Listening. Tap to stop"
+                ui.busy == "understand" -> "Thinking"
+                ui.busy == "plan" -> "Planning"
+                ui.busy == "map" -> "Reading every key"
+                else -> "Talk"
             },
-            primary = !mapped, enabled = ui.ready && !busy, onClick = { vm.doMap() },
+            primary = true, enabled = ui.ready, height = 96, onClick = vm::talk,
         )
-        BigButton(
-            if (ui.busy == "plan") "Planning" else "Say a task",
-            primary = mapped, enabled = mapped && !busy, onClick = onSpeak,
-        )
+        if (ui.heard.isNotBlank()) Text("You said: \"${ui.heard}\"", color = Muted, fontSize = 15.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BigButton(if (ui.busy == "read") "Reading" else "Read display", modifier = Modifier.weight(1f), enabled = mapped && !busy, onClick = vm::doRead)
-            BigButton(if (ui.busy == "describe") "Describing" else "Describe layout", modifier = Modifier.weight(1f), enabled = mapped && !busy, onClick = vm::doDescribe)
+            BigButton(if (mapped) "Map again" else "Map", modifier = Modifier.weight(1f), enabled = ui.ready && !busy, onClick = { vm.doMap() })
+            BigButton("Read display", modifier = Modifier.weight(1f), enabled = mapped && !busy, onClick = { vm.doRead() })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("Describe", modifier = Modifier.weight(1f), enabled = mapped && !busy, onClick = vm::doDescribe)
+            BigButton("Stop", modifier = Modifier.weight(1f), enabled = ui.ready, onClick = vm::stop)
         }
         OutlinedTextField(
             value = ui.goal,
             onValueChange = vm::setGoal,
-            enabled = mapped,
-            label = { Text("Or type what you want to do") },
+            enabled = ui.ready,
+            label = { Text("Or type what you want") },
             placeholder = { Text("Reheat for two minutes") },
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { vm.runTask(ui.goal) }),
+            keyboardActions = KeyboardActions(onGo = { vm.handleUtterance(ui.goal) }),
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Amber, unfocusedBorderColor = Line),
             modifier = Modifier.fillMaxWidth(),
         )
-        BigButton("Guide me", enabled = mapped && ui.goal.isNotBlank() && !busy, onClick = { vm.runTask(ui.goal) })
+        BigButton("Go", enabled = ui.ready && ui.goal.isNotBlank() && !busy, onClick = { vm.handleUtterance(ui.goal) })
         Text(
-            "Eyes-free: volume up maps the panel (next step while guiding). Volume down lets you say a task (stop while guiding). Headphones help.",
+            "Eyes-free: hold volume down to talk. Volume up maps the panel, or moves to the next step while guiding. Headphones help.",
             color = Muted, fontSize = 14.sp, lineHeight = 20.sp,
         )
     }
 }
 
 @Composable
-private fun BigButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+private fun Panels(vm: AppModel, ui: UiState) {
+    var code by remember { mutableStateOf("") }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Surface).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Share a panel", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        Text(
+            "A family member can map a panel once on any device and send you a six-digit code. Only the key names, their boxes and a small greyscale outline are shared, never a photo.",
+            color = Muted, fontSize = 15.sp, lineHeight = 21.sp,
+        )
+        BigButton("Share this panel", enabled = ui.canShare && ui.online, onClick = vm::share)
+        ui.shareCode?.let {
+            Text(
+                "Share code $it. Type it into Fingertip on another phone or laptop within a day.",
+                color = Ink, fontSize = 18.sp,
+                modifier = Modifier.semantics { contentDescription = "Share code ${it.toList().joinToString(" ")}" },
+            )
+        }
+        OutlinedTextField(
+            value = code,
+            onValueChange = { v -> code = v.filter { it.isDigit() }.take(6) },
+            enabled = ui.ready,
+            label = { Text("Share code from a family member") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { if (code.length == 6) vm.loadCode(code) }),
+            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Ink, unfocusedTextColor = Ink, focusedBorderColor = Amber, unfocusedBorderColor = Line),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        BigButton("Load a share code", enabled = ui.ready && code.length == 6 && ui.busy == null, onClick = { vm.loadCode(code) })
+    }
+}
+
+@Composable
+private fun BigButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), primary: Boolean = false, enabled: Boolean = true, height: Int = 64, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -329,8 +381,8 @@ private fun BigButton(text: String, modifier: Modifier = Modifier.fillMaxWidth()
         } else {
             ButtonDefaults.buttonColors(containerColor = Surface, contentColor = Ink, disabledContainerColor = Surface, disabledContentColor = Muted.copy(alpha = 0.6f))
         },
-        modifier = modifier.heightIn(min = 64.dp),
-    ) { Text(text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) }
+        modifier = modifier.heightIn(min = height.dp),
+    ) { Text(text, fontSize = if (height > 64) 26.sp else 20.sp, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
@@ -338,6 +390,7 @@ private fun SourceBadge(badge: Badge) {
     val (label, color) = when (badge) {
         Badge.IN_CLOUD -> "In cloud" to Sky
         Badge.ON_DEVICE -> "On device, Gemini Nano" to Leaf
+        Badge.RULES -> "Rules, on device" to Coral
         Badge.DEVICE_ONLY -> "On device, no model" to Amber
     }
     Text(

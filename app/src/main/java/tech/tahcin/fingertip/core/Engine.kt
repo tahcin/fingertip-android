@@ -20,6 +20,8 @@ interface EngineEvents {
     fun onFrame(state: FrameState) {}
     fun onButton(b: Button?) {}
     fun onStepReached(index: Int) {}
+    /** A step was pressed (the finger dwelt on it, then moved on). */
+    fun onPressed(button: Button, index: Int) {}
     fun onTaskDone() {}
     fun onPanelMoved() {}
     fun onFps(fps: Float, detectMs: Float, delegate: String) {}
@@ -88,6 +90,7 @@ class Engine(
     @Synchronized
     fun advance() {
         if (stepIndex < 0) return
+        events.onPressed(steps[stepIndex], stepIndex)
         stepIndex += 1
         dwellSince = 0
         dwelled = false
@@ -98,7 +101,7 @@ class Engine(
             events.onTaskDone()
         } else {
             events.onStepReached(stepIndex)
-            speaker.speak("Next: ${steps[stepIndex].label}.")
+            speaker.speak("Next: ${steps[stepIndex].label}.", interrupt = false)
         }
     }
 

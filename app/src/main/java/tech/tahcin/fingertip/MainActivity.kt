@@ -1,12 +1,14 @@
 package tech.tahcin.fingertip
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.util.Size
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -31,14 +33,11 @@ class MainActivity : ComponentActivity() {
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private val hasCamera = MutableStateFlow(false)
 
-    private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    private val askPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         hasCamera.value = granted
         if (granted) start() else vm.say("Fingertip needs the camera to see the panel. Allow camera access to continue.")
-    }
-
-    private val listen = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val text = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!text.isNullOrBlank()) vm.onVoice(text)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,11 +48,15 @@ class MainActivity : ComponentActivity() {
             FingertipScreen(
                 vm = vm,
                 hasCamera = hasCamera,
-                onAllowCamera = { askCamera.launch(Manifest.permission.CAMERA) },
-                onSpeak = ::startListening,
+                onAllowCamera = { askPermissions.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
             )
         }
-        if (hasCamera.value) start()
+        if (hasCamera.value) {
+            start()
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                askPermissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
+        }
     }
 
     private fun start() = vm.startEngine { engine -> bindCamera(engine) }
@@ -91,40 +94,63 @@ class MainActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
-    private fun startListening() {
-        if (vm.ui.value.map == null) {
-            vm.say("Map the panel first. Press volume up.")
-            return
-        }
-        vm.speaker.stop()
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "What do you want to do?")
-        }
-        try {
-            listen.launch(intent)
-        } catch (_: Exception) {
-            vm.say("Voice input is not available on this phone. Type the task instead.")
-        }
-    }
-
-    // Eyes-free controls. Volume up: map the panel, or next step while guiding.
-    // Volume down: say a task, or stop while guiding.
+    // Eyes-free controls.
+    // Volume up: map the panel, or next step while guiding.
+    // Volume down: Talk (hold it, or tap it); a tap while guiding stops the guidance.
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (!vm.ui.value.ready) return super.onKeyDown(keyCode, event)
-        val guiding = vm.ui.value.steps.isNotEmpty()
         return when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
-                if (event.repeatCount == 0) if (guiding) vm.advance() else vm.doMap()
+                if (event.repeatCount == 0) if (vm.ui.value.steps.isNotEmpty()) vm.advance() else vm.doMap()
                 true
             }
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                if (event.repeatCount == 0) if (guiding) vm.cancelTask() else startListening()
+                if (event.repeatCount == 0) event.startTracking()
                 true
             }
             else -> super.onKeyDown(keyCode, event)
         }
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && vm.ui.value.ready) {
+            vm.talk()
+            return true
+        }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && vm.ui.value.ready) {
+            if (event.isTracking && !event.isCanceled) {
+                if (vm.ui.value.steps.isNotEmpty()) vm.stop() else vm.talk()
+            }
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP && vm.ui.value.ready) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    // Debug builds only: lets a tester send a command without a microphone, e.g.
+    // adb shell am broadcast -a tech.tahcin.fingertip.COMMAND --es text "reheat for two minutes"
+    private val commandReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            intent.getStringExtra("text")?.let(vm::handleUtterance)
+            intent.getStringExtra("code")?.let(vm::loadCode)
+            if (intent.getBooleanExtra("share", false)) vm.share()
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (BuildConfig.DEBUG) {
+            ContextCompat.registerReceiver(this, commandReceiver, IntentFilter("tech.tahcin.fingertip.COMMAND"), ContextCompat.RECEIVER_EXPORTED)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (BuildConfig.DEBUG) unregisterReceiver(commandReceiver)
     }
 
     override fun onDestroy() {

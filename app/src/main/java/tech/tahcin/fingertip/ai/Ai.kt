@@ -31,18 +31,22 @@ import com.google.firebase.ai.type.generationConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import tech.tahcin.fingertip.core.Button
+import tech.tahcin.fingertip.core.Intent
+import tech.tahcin.fingertip.core.matchKey
 import tech.tahcin.fingertip.core.PanelMap
 import tech.tahcin.fingertip.core.Source
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-const val MAP_PROMPT = """This photo shows the control panel of a household appliance, taken by a webcam for a blind person who will touch it.
-List every pressable key or touch area on the panel. For each one give:
-- "label": what the key does, in plain words a blind person would understand, using the printed text when there is any ("Start", "Stop / Cancel", "Plus 30 seconds", "Number 5", "Power level", "Defrost by weight"). Describe icon-only keys by their meaning ("Child lock", "Light").
-- "box_2d": a tight box around that key as [ymin, xmin, ymax, xmax], each from 0 to 1000 relative to the whole image.
-Also give "panel_name" (for example "Microwave control panel") and, if the panel has a screen or digital display, "display_box_2d" for it.
-Do not list decorations, logos or printed instructions that cannot be pressed."""
+const val MAP_PROMPT = """This is a photo of an appliance control panel. A blind person will slide a finger over it and hear the name of the button under their fingertip, so accurate positions matter more than anything else.
+Step 1: give the box of the display (screen) as display_box_2d, if there is one.
+Step 2: find every pressable button or touch key, including keys printed on a flat membrane or glass panel, every key of a numeric keypad, and small round or icon-only buttons near the edges. Skip dials, knobs, indicator lights and decorative text.
+For each key give:
+- label: the name a user would know it by, in English (translate if needed). Use the printed text; for a digit say "Number 5"; for an icon or symbol say what it does, for example "Start", "Power", "Door open", "Temperature up".
+- box_2d: [ymin, xmin, ymax, xmax] normalised to 0-1000, covering the area a fingertip presses for that key. For a raised or round button, box the button itself, not the caption printed beside it. For a flat printed key, box the whole printed key shape including the text inside it.
+Look carefully at the exact position of each key in the photo; boxes must line up with the keys and must not overlap.
+Return one entry per physical key, in reading order (top to bottom, then left to right). Also give panel_name, a short description of the appliance."""
 
 // On Android the on-device model cannot take a manual JSON schema (the web app passes one as a
 // responseConstraint), so the expected shape is also spelled out in the prompt. The cloud side still
@@ -85,9 +89,9 @@ object Ai {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = mapCloudSchema
-                temperature = 0.2f
+                temperature = 0f
             },
-            onDeviceConfig = OnDeviceConfig(mode = InferenceMode.PREFER_IN_CLOUD, temperature = 0.2f),
+            onDeviceConfig = OnDeviceConfig(mode = InferenceMode.PREFER_IN_CLOUD, temperature = 0f),
         )
     }
 
@@ -171,31 +175,106 @@ object Ai {
 
     data class Plan(val steps: List<Button>, val say: String, val source: Source)
 
-    suspend fun planTask(goal: String, map: PanelMap): Plan {
-        val labels = map.buttons.map { it.label }
-        val schema = Schema.obj(
-            mapOf(
-                "steps" to Schema.array(Schema.enumeration(labels)),
-                "say" to Schema.string(),
-            ),
-        )
-        // The key list changes per panel, so the model is cached per panel.
-        val m = local("plan:${map.createdAt}", json = true, schema = schema)
-        val r = m.generateContent(
-            """A blind person is using a ${map.name}. Its keys are: ${labels.joinToString("; ")}.
-They want to: "$goal".
-How appliances usually work:
+    private const val PLAN_RULES = """How appliances usually work:
 - To cook or run for a set time on a microwave, type the time on the number keys (2 minutes = 2, 0, 0; 90 seconds = 1, 3, 0 or 9, 0) and then press Start. If there is a key named like "Time cook", "Cook time" or "Timer", press it first.
 - Use preset keys (Popcorn, Defrost, Auto cook, Beverage) only when the person asks for that food or function.
 - Use "Plus 30 seconds" or "Express" keys only when the person asks for 30 second steps or a quick start.
-- To stop or cancel, press the Stop or Cancel key.
+- To stop or cancel, press the Stop or Cancel key."""
+
+    /** Hybrid JSON model (Nano first, Remote Config cloud model as fallback), cached so Nano stays warm. */
+    private fun hybridJson(key: String) = model("$key:${CloudConfig.cloudModelName}") {
+        ai.generativeModel(
+            modelName = CloudConfig.cloudModelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                temperature = 0f
+            },
+            onDeviceConfig = OnDeviceConfig(mode = InferenceMode.PREFER_ON_DEVICE, temperature = 0f),
+        )
+    }
+
+    private fun resolve(labels: List<String>, map: PanelMap) =
+        labels.mapNotNull { l -> map.buttons.firstOrNull { it.label == l } ?: matchKey(l, map.buttons) }
+
+    /**
+     * [cloud] = true is the escalation path after a plan fails the code check: ONLY_IN_CLOUD with the key
+     * names as an enum schema, so the cloud model cannot invent a key.
+     */
+    suspend fun planTask(goal: String, map: PanelMap, cloud: Boolean = false): Plan {
+        val labels = map.buttons.map { it.label }
+        val m = if (cloud) {
+            model("plan-cloud:${map.createdAt}:${CloudConfig.cloudModelName}") {
+                ai.generativeModel(
+                    modelName = CloudConfig.cloudModelName,
+                    generationConfig = generationConfig {
+                        responseMimeType = "application/json"
+                        temperature = 0f
+                        responseSchema = Schema.obj(mapOf("steps" to Schema.array(Schema.enumeration(labels)), "say" to Schema.string()))
+                    },
+                    onDeviceConfig = OnDeviceConfig(mode = InferenceMode.ONLY_IN_CLOUD),
+                )
+            }
+        } else {
+            hybridJson("plan")
+        }
+        val r = m.generateContent(
+            """A blind person is using a ${map.name}. Its keys are: ${labels.joinToString("; ")}.
+They want to: "$goal".
+$PLAN_RULES
 Return "steps": the keys to press, in order, using only the key names listed. Return "say": one short sentence telling them the plan, for example "Press Time cook, then 2, 0, 0, then Start." If it cannot be done with these keys, return no steps and explain why in "say".$PLAN_SHAPE""",
         )
         val out = parse(r.text ?: throw AiError("Empty answer"))
         val names = out.optJSONArray("steps") ?: JSONArray()
-        val steps = (0 until min(names.length(), 12))
-            .mapNotNull { i -> names.optString(i).let { l -> map.buttons.firstOrNull { it.label == l } } }
-        return Plan(steps, out.optString("say"), sourceOf(r))
+        val steps = resolve((0 until min(names.length(), 12)).map { names.optString(it) }, map)
+        return Plan(steps, out.optString("say"), if (cloud) Source.IN_CLOUD else sourceOf(r))
+    }
+
+    data class Understood(
+        val intent: Intent, val key: String?, val goal: String, val steps: List<String>, val say: String,
+        val source: Source, val ms: Long,
+    )
+
+    /** Turns what the person said into an action. Runs on Gemini Nano when available; the words stay on the device. */
+    suspend fun understand(utterance: String, labels: List<String>, panelName: String = "appliance"): Understood {
+        val t0 = SystemClock.elapsedRealtime()
+        val r = hybridJson("understand").generateContent(
+            """A blind person is talking to Fingertip, an app that reads the buttons of a $panelName through the camera.
+${if (labels.isNotEmpty()) "The panel's keys are: ${labels.joinToString("; ")}." else "No panel has been mapped yet."}
+They said: "$utterance"
+Pick one intent:
+- "map": read or scan the panel ("map this", "scan", "what's in front of me", "read the buttons again")
+- "find": guide the finger to one key ("where is start", "take me to defrost", "find the 5"); put the key in "key"
+- "guide": do a task that needs several keys ("reheat for two minutes", "defrost", "set it to 90 seconds"); put the task in "goal"
+- "read_display": read the screen ("what does the display say", "what's on the screen")
+- "describe": describe the layout ("what's on this panel", "describe it")
+- "list": list all the keys
+- "stop": stop or cancel guidance
+- "repeat": say that again
+- "help": what can I say
+- "unknown": anything else
+For "guide", also return "steps": the keys to press in order (only listed key names) and "say": one short sentence with the plan. Use preset keys (Popcorn, Defrost, Beverage) only for that food or function; to cook for a time, type the digits then Start; never use the Clock key for cooking.
+Return JSON with "intent", "key" (one of the listed keys, or "none"), "goal" (the task in their words, or ""), "steps" (empty unless guide) and "say".""",
+        )
+        val out = parse(r.text ?: throw AiError("Empty answer"))
+        val st = out.optJSONArray("steps") ?: JSONArray()
+        val key = out.optString("key").takeIf { it.isNotBlank() && it != "none" }
+        return Understood(
+            intent = Intent.of(out.optString("intent")),
+            key = key,
+            goal = out.optString("goal").ifBlank { utterance },
+            steps = (0 until st.length()).map { st.optString(it) },
+            say = out.optString("say"),
+            source = sourceOf(r),
+            ms = SystemClock.elapsedRealtime() - t0,
+        )
+    }
+
+    /** Loads Gemini Nano into memory early so the first real request is quick (supported phones only). */
+    suspend fun warmUpOnDevice() {
+        try {
+            hybridJson("understand").onDeviceExtension?.warmUp()
+        } catch (_: Throwable) {
+        }
     }
 
     data class Reading(val text: String, val source: Source, val ms: Long)
@@ -245,11 +324,9 @@ $rows""",
 
     private fun toBox(b: JSONArray?): FloatArray? {
         if (b == null || b.length() != 4) return null
-        val y0 = clamp(b.optDouble(0))
-        val x0 = clamp(b.optDouble(1))
-        val y1 = clamp(b.optDouble(2))
-        val x1 = clamp(b.optDouble(3))
-        if (y1 <= y0 || x1 <= x0) return null
+        val a0 = clamp(b.optDouble(0)); val b0 = clamp(b.optDouble(1)); val c0 = clamp(b.optDouble(2)); val d0 = clamp(b.optDouble(3))
+        val y0 = min(a0, c0); val y1 = max(a0, c0); val x0 = min(b0, d0); val x1 = max(b0, d0)
+        if (y1 - y0 < 0.005f || x1 - x0 < 0.005f) return null
         return floatArrayOf(y0, x0, y1, x1)
     }
 
