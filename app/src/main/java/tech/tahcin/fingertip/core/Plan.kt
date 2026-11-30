@@ -82,7 +82,7 @@ fun rulePlan(goal: String, buttons: List<Button>): List<Button>? {
 
 enum class Intent(val wire: String) {
     MAP("map"), GUIDE("guide"), FIND("find"), READ_DISPLAY("read_display"), DESCRIBE("describe"), LIST("list"),
-    STOP("stop"), HELP("help"), REPEAT("repeat"), UNKNOWN("unknown");
+    STOP("stop"), HELP("help"), REPEAT("repeat"), LABEL("label"), UNKNOWN("unknown");
 
     val spoken get() = wire.replace("_", " ")
 
@@ -129,6 +129,8 @@ data class Quick(val intent: Intent, val key: Button? = null, val goal: String? 
 fun quickIntent(text: String, buttons: List<Button>): Quick? {
     val t = text.lowercase().trim()
     if (Regex("^(stop|cancel|quiet|pause|never mind)\\b").containsMatchIn(t)) return Quick(Intent.STOP)
+    // Checked before "help" so "help me put bump dots on the keys" is not read as a request for help.
+    if (Regex("(bump dot|label (my|the) (keys|buttons)|mark (my|the) (keys|buttons)|stick(er)?s? on)").containsMatchIn(t)) return Quick(Intent.LABEL)
     if (Regex("^(help|what can i (say|do))").containsMatchIn(t)) return Quick(Intent.HELP)
     if (Regex("^(repeat|say (that|it) again|again|what did you say)").containsMatchIn(t)) return Quick(Intent.REPEAT)
     if (Regex("(display|screen|what does it (say|show)|what.*showing)").containsMatchIn(t)) return Quick(Intent.READ_DISPLAY)
@@ -139,8 +141,25 @@ fun quickIntent(text: String, buttons: List<Button>): Quick? {
         matchKey(m.groupValues[2], buttons)?.let { return Quick(Intent.FIND, key = it) }
     }
     if (parseDuration(t) != null) return Quick(Intent.GUIDE, goal = text)
+    // "make popcorn", "defrost", "beverage please": a request that names a programme key goes straight to it.
+    val words = norm(t).split(" ").filter { it.length >= 4 }
+    val common = setOf("start", "stop", "clear", "time", "power", "level")
+    for (b in buttons) {
+        if (Regex("^(number\\s*)?\\d$", RegexOption.IGNORE_CASE).matches(b.label.trim())) continue
+        val lw = norm(b.label).split(" ").filter { it.length >= 4 && it !in common }
+        // Every distinctive word of the key must be said ("frozen pizza", not just "frozen"), else the model decides.
+        if (lw.isNotEmpty() && lw.all { w -> w in words || w.removeSuffix("s") in words || "${w}s" in words }) {
+            return Quick(Intent.FIND, key = b, goal = text)
+        }
+    }
     return null
 }
+
+/** Natural spoken names: "Number 2" -> "2", "Start +30 Sec" -> "Start, plus 30 seconds". */
+fun spoken(label: String): String = label
+    .replace(Regex("^number\\s+(\\d)$", RegexOption.IGNORE_CASE), "$1")
+    .replace(Regex("\\s*\\+\\s*(\\d+)\\s*sec(onds?)?\\.?", RegexOption.IGNORE_CASE), ", plus $1 seconds")
+    .replace(Regex("\\s*\\+\\s*(\\d+)\\s*min(utes?)?\\.?", RegexOption.IGNORE_CASE), ", plus $1 minutes")
 
 /** Warns when keys touch the edge of the picture, which usually means part of the panel is cut off. */
 fun framingAdvice(m: PanelMap): String? {

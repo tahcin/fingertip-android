@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.StateFlow
 import tech.tahcin.fingertip.AppModel
 import tech.tahcin.fingertip.Badge
 import tech.tahcin.fingertip.UiState
+import tech.tahcin.fingertip.core.spoken
 import kotlin.math.min
 
 // The web app's palette: white, ink, and signal yellow for Talk and the guided target.
@@ -252,7 +253,7 @@ private fun CameraView(vm: AppModel, ui: UiState) {
 
 @Composable
 private fun NowLabel(ui: UiState) {
-    val text = ui.hover?.label ?: when {
+    val text = if (ui.lost) "Panel lost. Point the camera back at it." else ui.hover?.label?.let(::spoken) ?: when {
         ui.handSeen && ui.map != null -> "Between keys"
         ui.handSeen -> "Finger found"
         ui.map != null -> "Hover a finger just above the panel"
@@ -272,7 +273,7 @@ private fun Steps(ui: UiState, onNext: () -> Unit, onStop: () -> Unit) {
         ui.steps.forEachIndexed { i, s ->
             val state = if (i < ui.stepIndex) "done" else if (i == ui.stepIndex) "now" else "next"
             Row(
-                Modifier.semantics(mergeDescendants = true) { contentDescription = "Step ${i + 1}, ${s.label}, $state" },
+                Modifier.semantics(mergeDescendants = true) { contentDescription = "Step ${i + 1}, ${spoken(s.label)}, $state" },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -280,7 +281,7 @@ private fun Steps(ui: UiState, onNext: () -> Unit, onStop: () -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { Text("${i + 1}", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                 Spacer(Modifier.width(10.dp))
-                Text(s.label, color = if (i < ui.stepIndex) Muted else Ink, fontSize = 20.sp)
+                Text(spoken(s.label), color = if (i < ui.stepIndex) Muted else Ink, fontSize = 20.sp)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -321,6 +322,7 @@ private fun Controls(vm: AppModel, ui: UiState) {
             BigButton("Describe", modifier = Modifier.weight(1f), enabled = mapped && !busy, onClick = vm::doDescribe)
             BigButton("Stop", modifier = Modifier.weight(1f), enabled = ui.ready, onClick = vm::stop)
         }
+        BigButton("Mark keys with bump dots", enabled = mapped && !busy, onClick = vm::labelKeys)
         OutlinedTextField(
             value = ui.goal,
             onValueChange = vm::setGoal,

@@ -210,3 +210,58 @@ internal fun wideAlign(refGray: IntArray, curGray: IntArray, w: Int = REF_W, h: 
     }
     return Alignment(sx0, tx0.toDouble() / w, ty0.toDouble() / h, max(0.0, bc), sy0)
 }
+
+// ---------- Handheld tracking (port of the web app's track()) ----------
+
+/** A normalised rectangle to ignore (the hand and arm), so a moving finger does not drag the keys. */
+data class Rect(val x0: Float, val y0: Float, val x1: Float, val y1: Float)
+
+/** Edge image of a reference thumbnail, computed once per map. */
+class TrackRef(val gray: IntArray, w: Int = REF_W, h: Int = REF_H) {
+    internal val edge: FloatArray = edges(gray, w, h)
+}
+
+/** Small search around the previous transform: cheap enough to run a few times a second. */
+fun track(ref: TrackRef, curGray: IntArray, prev: Alignment, hand: Rect?, w: Int = REF_W, h: Int = REF_H): Alignment {
+    val e1 = ref.edge
+    val e2 = edges(curGray, w, h)
+    val cx = w / 2.0
+    val cy = h / 2.0
+    val ptx = prev.tx * w
+    val pty = prev.ty * h
+    var bsx = prev.scale; var bsy = prev.scaleY; var btx = ptx; var bty = pty; var bc = -2.0
+    for (ds in -3..3) {
+        val sx = prev.scale * (1 + ds * 0.02)
+        val sy = prev.scaleY * (1 + ds * 0.02)
+        for (ty in pty.roundToInt() - 6..pty.roundToInt() + 6) {
+            for (tx in ptx.roundToInt() - 6..ptx.roundToInt() + 6) {
+                var sr = 0.0; var sc = 0.0; var srr = 0.0; var scc = 0.0; var src = 0.0; var n = 0
+                var y = 1
+                while (y < h - 1) {
+                    val Y = ((y - cy) * sy + cy + ty).roundToInt()
+                    if (Y >= 1 && Y < h - 1) {
+                        var x = 1
+                        while (x < w - 1) {
+                            val X = ((x - cx) * sx + cx + tx).roundToInt()
+                            val masked = hand != null && X >= hand.x0 * w && X <= hand.x1 * w && Y >= hand.y0 * h && Y <= hand.y1 * h
+                            if (X >= 1 && X < w - 1 && !masked) {
+                                val a = e1[y * w + x].toDouble()
+                                val b = e2[Y * w + X].toDouble()
+                                sr += a; sc += b; srr += a * a; scc += b * b; src += a * b; n++
+                            }
+                            x += 2
+                        }
+                    }
+                    y += 2
+                }
+                if (n < 300) continue
+                val cov = src / n - (sr / n) * (sc / n)
+                val va = srr / n - (sr / n) * (sr / n)
+                val vb = scc / n - (sc / n) * (sc / n)
+                val c = if (va > 0 && vb > 0) cov / sqrt(va * vb) else -1.0
+                if (c > bc) { bsx = sx; bsy = sy; btx = tx.toDouble(); bty = ty.toDouble(); bc = c }
+            }
+        }
+    }
+    return Alignment(bsx, btx / w, bty / h, max(0.0, bc), bsy)
+}

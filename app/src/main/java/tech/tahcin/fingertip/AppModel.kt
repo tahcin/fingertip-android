@@ -31,7 +31,10 @@ import tech.tahcin.fingertip.core.PanelMap
 import tech.tahcin.fingertip.core.Sound
 import tech.tahcin.fingertip.core.Source
 import tech.tahcin.fingertip.core.Speaker
+import tech.tahcin.fingertip.core.Alignment
+import tech.tahcin.fingertip.core.align
 import tech.tahcin.fingertip.core.alignAcrossDevices
+import tech.tahcin.fingertip.core.spoken
 import tech.tahcin.fingertip.core.checkPlan
 import tech.tahcin.fingertip.core.decodeGray
 import tech.tahcin.fingertip.core.encodeGray
@@ -74,10 +77,11 @@ data class UiState(
     val status: String = "",
     val shareCode: String? = null,
     val canShare: Boolean = false,
+    val lost: Boolean = false,
 )
 
 const val HELP =
-    "You can say: map this panel. Where is Start. Reheat for two minutes. What does the display say. Describe the panel. List the buttons. Or stop."
+    "You can say: map this panel. Where is Start. Reheat for two minutes. What does the display say. Describe the panel. List the buttons. Help me put bump dots on the keys. Or stop."
 
 private fun keys(n: Int) = if (n == 1) "one key" else "$n keys"
 
@@ -144,9 +148,18 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch { delay(900); readDisplay("All done. The display shows: ") }
                 }
 
-                override fun onPanelMoved() {
-                    viewModelScope.launch { doMap("The panel moved. Hold still while I read it again.") }
+                override fun onLost(lost: Boolean) {
+                    ui.update { it.copy(lost = lost, hover = null) }
+                    if (lost) {
+                        sound.earcon(Earcon.EDGE)
+                        say("I have lost the panel. Point the camera back at it. I will not name keys until I can see it again.")
+                    } else {
+                        sound.earcon(Earcon.MAPPED)
+                        say("Panel found again.")
+                    }
                 }
+
+                override fun onSpeak(text: String) = ui.update { it.copy(caption = text) }
 
                 override fun onFps(fps: Float, detectMs: Float, delegate: String) =
                     ui.update { it.copy(fps = fps.roundToInt(), delegate = delegate) }
@@ -155,6 +168,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             ui.update { it.copy(ready = true) }
             say("Fingertip is ready. Point the camera at the panel, press Talk, and say: map this.")
             onReady(e)
+            // Zero taps for a panel seen before: recognise it as soon as the camera is on, on the device.
+            var waited = 0
+            while (e.latestFrame == null && waited < 30_000) { delay(250); waited += 250 }
+            delay(1000) // let auto exposure settle
+            if (ui.value.map == null && ui.value.busy == null) withProgress("map") { recognise() }
         }
     }
 
@@ -209,8 +227,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (ui.value.busy != null) return
         resetTask()
         ui.update { it.copy(status = "") }
-        say(reason ?: "Hold the camera still. Reading every button.")
         viewModelScope.launch {
+            // First look for a panel mapped before. Recognising it runs on the phone, with no model and no internet.
+            if (reason == null && withProgress("map") { recognise() }) return@launch
+            say(reason ?: "Hold the camera still. Reading every key.")
             try {
                 val photo = e.snapshot() ?: throw IllegalStateException("No camera frame yet")
                 val previous = store.listLocal().firstOrNull()
@@ -244,12 +264,36 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun guideTo(steps: List<Button>, intro: String) {
         val e = engine ?: return
         if (steps.isEmpty()) return
-        ui.update { it.copy(steps = steps, stepIndex = 0) }
+        val labelling = intro.startsWith("Let's mark")
+        if (!labelling) e.dwellPrompt = { label -> "On $label. Press it now." }
+        ui.update { it.copy(steps = steps, stepIndex = 0, hover = null) }
         e.setTask(steps)
-        say("$intro Follow the beeping to ${steps[0].label}. Faster beeps mean closer.".trim())
+        val more = if (Regex("start", RegexOption.IGNORE_CASE).containsMatchIn(steps.last().label) || labelling) ""
+        else " After that, the display may ask for more, like a weight or a size. Ask me what the display says."
+        say("$intro$more Follow the beeping to ${spoken(steps[0].label)}. Faster beeps mean closer.".trim())
     }
 
-    private fun pressList(steps: List<Button>) = "Press ${steps.joinToString(", then ") { it.label }}."
+    private fun pressList(steps: List<Button>) = "Here is how: press ${steps.joinToString(", then ") { spoken(it.label) }}."
+
+    /** Bump-dot mode: guides the finger to the keys people use most, so they can be marked for good. */
+    fun labelKeys() {
+        val m = ui.value.map ?: return say("First point the camera at the panel and say: map this.")
+        val e = engine ?: return
+        fun pick(re: String) = m.buttons.firstOrNull { Regex(re, RegexOption.IGNORE_CASE).containsMatchIn(it.label) }
+        val keys = listOfNotNull(
+            m.buttons.firstOrNull { Regex("^(number\\s*)?5$", RegexOption.IGNORE_CASE).matches(it.label.trim()) },
+            pick("start"),
+            pick("stop|cancel|clear"),
+            pick("\\+\\s*30|plus 30|express|quick"),
+        ).distinct()
+        if (keys.isEmpty()) return say("I could not find the usual keys on this panel. Ask me where a key is instead.")
+        e.dwellPrompt = { label -> "On $label. Put a bump dot here, then lift your finger away." }
+        addLog("Bump-dot mode: ${keys.joinToString(", ") { it.label }}", Badge.RULES, null, "Nothing")
+        guideTo(
+            keys,
+            "Let's mark the keys you will use most: ${keys.joinToString(", ") { spoken(it.label) }}. The 5 key is the centre of the number pad, so a dot there lets you find every number by touch.",
+        )
+    }
 
     fun runTask(text: String, cloudOnly: Boolean = false) {
         val m = ui.value.map ?: return say("First point the camera at the panel and say: map this.")
@@ -322,7 +366,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun readDisplay(prefix: String) {
         val e = engine ?: return
-        val m = ui.value.map ?: return
+        val m = e.map ?: ui.value.map ?: return
         val d = m.display
         if (d == null) {
             if (prefix.isEmpty()) say("I did not find a display on this panel.")
@@ -386,14 +430,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (t.isEmpty()) return
         val m = ui.value.map
         if (Regex("^(stop|cancel|quiet|pause)\\b").containsMatchIn(t)) return stop()
-        if (Regex("^(help|what can i say)").containsMatchIn(t)) return say(HELP)
+        if (Regex("^(help|what can i say)").containsMatchIn(t) && !Regex("bump dot|label|mark").containsMatchIn(t)) return say(HELP)
         if (Regex("^(repeat|say (that|it) again|again)\\b").containsMatchIn(t)) return say(lastSaid.ifEmpty { HELP })
         if (m == null && Regex("(map|scan|read|start|look|what.*(front|panel))").containsMatchIn(t)) return doMap()
         if (m == null) return say("First point the camera at the panel and say: map this.")
         quickIntent(text, m.buttons)?.let { q ->
             addLog("Understood \"$text\" as ${q.intent.spoken}${q.key?.let { ": ${it.label}" } ?: ""}", Badge.RULES, 0, "Nothing")
             when (q.intent) {
-                Intent.FIND -> return guideTo(listOfNotNull(q.key), "")
+                Intent.FIND -> return guideTo(listOfNotNull(q.key), if (q.goal != null && q.key != null) "Press ${spoken(q.key.label)}." else "")
+                Intent.LABEL -> return labelKeys()
                 Intent.GUIDE -> return runTask(q.goal ?: text)
                 Intent.MAP -> return doMap()
                 Intent.READ_DISPLAY -> { doRead(); return }
@@ -440,6 +485,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     Intent.STOP -> stop()
                     Intent.REPEAT -> say(lastSaid)
                     Intent.HELP -> say(HELP)
+                    Intent.LABEL -> labelKeys()
                     Intent.UNKNOWN -> say("Sorry, I did not get that. $HELP")
                 }
             } catch (ex: Exception) {
@@ -450,11 +496,31 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Saved and shared panels ----------
 
-    private suspend fun useSaved(p: SavedPanel) {
+    /** Looks for a saved panel in the camera view, on the phone. Returns true if one was found and loaded. */
+    private suspend fun recognise(): Boolean {
+        val e = engine ?: return false
+        val frameNow = e.latestFrame ?: return false
+        val list = store.listLocal().take(8)
+        if (list.isEmpty()) return false
+        val t0 = SystemClock.elapsedRealtime()
+        val best = withContext(Dispatchers.Default) {
+            val cur = grayFrom(frameNow)
+            // The quick same-device match for every saved panel, then the wider cross-device search for the two best.
+            val plain = list.map { p -> p to align(decodeGray(p.ref), cur) }.sortedByDescending { it.second.confidence }
+            if (plain.first().second.confidence >= 0.6) plain.first()
+            else plain.take(2).map { (p, _) -> p to alignAcrossDevices(decodeGray(p.ref), cur) }.maxByOrNull { it.second.confidence }
+        } ?: return false
+        Log.i("Fingertip", "recognise: best ${best.first.name} ${best.second.confidence}")
+        if (best.second.confidence < 0.6) return false
+        useSaved(best.first, best.second, SystemClock.elapsedRealtime() - t0)
+        return true
+    }
+
+    private suspend fun useSaved(p: SavedPanel, known: Alignment? = null, knownMs: Long = 0) {
         val e = engine ?: return
         val frameNow = e.latestFrame ?: return say("The camera is not ready yet.")
-        val t0 = SystemClock.elapsedRealtime()
-        val a = withContext(Dispatchers.Default) { alignAcrossDevices(decodeGray(p.ref), grayFrom(frameNow)) }
+        val t0 = SystemClock.elapsedRealtime() - knownMs
+        val a = known ?: withContext(Dispatchers.Default) { alignAcrossDevices(decodeGray(p.ref), grayFrom(frameNow)) }
         val moved = PanelMap(
             p.map.name,
             p.map.buttons.map { Button(it.id, it.label, moveBox(it.box, a)) },
@@ -468,7 +534,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val pct = (a.confidence * 100).roundToInt()
         addLog("Found the saved ${p.name.lowercase()} (${keys(p.map.buttons.size)}) in the camera view (match $pct%)", Badge.DEVICE_ONLY, SystemClock.elapsedRealtime() - t0, "Nothing")
         if (a.confidence < 0.3) say("I loaded your ${p.name}, but I cannot see it clearly. Point the camera at it, or map it again.")
-        else say("${p.name} loaded, no new photo needed. Hover a finger over it.")
+        else say("${p.name} loaded from your saved panels, no internet needed. Hover a finger just above it.")
     }
 
     fun loadCode(code: String) {

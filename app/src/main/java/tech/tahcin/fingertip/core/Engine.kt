@@ -3,9 +3,7 @@
 package tech.tahcin.fingertip.core
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.SystemClock
-import kotlin.math.abs
 import kotlin.math.min
 
 class FrameState(
@@ -23,7 +21,10 @@ interface EngineEvents {
     /** A step was pressed (the finger dwelt on it, then moved on). */
     fun onPressed(button: Button, index: Int) {}
     fun onTaskDone() {}
-    fun onPanelMoved() {}
+    /** The panel left the camera view (true) or was found again (false). */
+    fun onLost(lost: Boolean) {}
+    /** Guidance messages, so the app can caption them. */
+    fun onSpeak(text: String) {}
     fun onFps(fps: Float, detectMs: Float, delegate: String) {}
 }
 
@@ -54,20 +55,39 @@ class Engine(
     private var dwelled = false
     private var lastHintAt = 0L
 
-    // Panel motion check
-    private var reference: IntArray? = null
-    private var movedSince = 0L
-    private var lastMotionCheck = 0L
-    @Volatile var motionCheck = true
     @Volatile var paused = false
+
+    /** What to say when the finger reaches the target key (pressing, or placing a bump dot in label mode). */
+    @Volatile var dwellPrompt: (String) -> String = { label -> "On $label. Press it now." }
+
+    // Handheld tracking: the keys as mapped, the panel's look at that moment, and where it is now.
+    private var base: PanelMap? = null
+    private var trackRef: TrackRef? = null
+    private var trackState = Alignment(1.0, 0.0, 0.0, 1.0)
+    private var lastTrack = 0L
+    private var lowSince = 0L
+    private var lastReacquire = 0L
+    @Volatile var lost = false
+        private set
 
     @Synchronized
     fun setMap(m: PanelMap?) {
         map = m
         debouncer.reset()
-        reference = if (m != null) latestFrame?.let(::motionFrame) else null
-        movedSince = 0
+        base = m
+        trackRef = if (m != null) latestFrame?.let { TrackRef(grayFrom(it)) } else null
+        trackState = Alignment(1.0, 0.0, 0.0, 1.0)
+        lost = false
+        lowSince = 0
     }
+
+    private fun say(text: String, interrupt: Boolean) {
+        speaker.speak(text, interrupt)
+        events.onSpeak(text)
+    }
+
+    /** The key's box where the panel is now (tracking replaces the key objects as the phone moves). */
+    private fun current(b: Button): Button = map?.buttons?.firstOrNull { it.id == b.id } ?: b
 
     @Synchronized
     fun setTask(s: List<Button>) {
@@ -101,7 +121,7 @@ class Engine(
             events.onTaskDone()
         } else {
             events.onStepReached(stepIndex)
-            speaker.speak("Next: ${steps[stepIndex].label}.", interrupt = false)
+            say("Next: ${spoken(steps[stepIndex].label)}.", false)
         }
     }
 
@@ -127,9 +147,11 @@ class Engine(
             fpsAt = now
         }
 
+        follow(now, frame, reading)
         val m = map
         val buttons = m?.buttons ?: emptyList()
-        val raw = reading?.let { buttonAt(buttons, it.x, it.y) }
+        // While the panel is lost, no key is named: a wrong name is worse than silence.
+        val raw = if (lost) null else reading?.let { buttonAt(buttons, it.x, it.y) }
         when (val ev = debouncer.update(raw, now)) {
             is Debouncer.Event.Enter -> {
                 events.onButton(ev.button)
@@ -137,7 +159,7 @@ class Engine(
                 if (!isTarget) {
                     sound.earcon(Earcon.ENTER, ev.button.centerX * 2 - 1)
                     haptics.tick()
-                    if (ev.shouldSpeak) speaker.speak(ev.button.label)
+                    if (ev.shouldSpeak) speaker.speak(spoken(ev.button.label))
                 }
             }
             is Debouncer.Event.Leave -> {
@@ -148,14 +170,13 @@ class Engine(
         }
 
         guide(now, reading)
-        checkMotion(now, frame, reading)
-        events.onFrame(FrameState(frame, reading, debouncer.current, steps.getOrNull(stepIndex), m))
+        events.onFrame(FrameState(frame, reading, debouncer.current, steps.getOrNull(stepIndex)?.let(::current), m))
     }
 
     private fun guide(now: Long, reading: FingerReading?) {
         if (stepIndex < 0) return
-        val target = steps[stepIndex]
-        if (reading == null) {
+        val target = current(steps[stepIndex])
+        if (reading == null || lost) {
             sound.updateGuide(1f, 0f, 0f)
             return
         }
@@ -167,7 +188,7 @@ class Engine(
                 dwelled = true
                 sound.earcon(Earcon.SUCCESS)
                 haptics.press()
-                speaker.speak("On ${target.label}. Press it now.")
+                say(dwellPrompt(spoken(target.label)), true)
                 events.onStepReached(stepIndex)
             }
         } else {
@@ -179,70 +200,50 @@ class Engine(
             dwellSince = 0
             if (!dwelled && now - lastHintAt > 2600) {
                 lastHintAt = now
-                speaker.speak("${target.label}: move ${spokenDirection(dir.dx, dir.dy)}.", interrupt = false)
+                say("${spoken(target.label)}: move ${spokenDirection(dir.dx, dir.dy)}.", false)
             }
         }
     }
 
-    private var motionW = 0
-    private var motionH = 0
-
-    private fun motionFrame(frame: Bitmap): IntArray {
-        val landscape = frame.width >= frame.height
-        motionW = if (landscape) 48 else 36
-        motionH = if (landscape) 36 else 48
-        val small = Bitmap.createScaledBitmap(frame, motionW, motionH, true)
-        val px = IntArray(motionW * motionH)
-        small.getPixels(px, 0, motionW, 0, 0, motionW, motionH)
-        for (i in px.indices) {
-            val c = px[i]
-            px[i] = (Color.red(c) * 3 + Color.green(c) * 6 + Color.blue(c)) / 10
-        }
-        return px
-    }
-
-    /** Compares the panel area (outside the hand) with the frame captured at mapping time. */
-    private fun checkMotion(now: Long, frame: Bitmap, hand: FingerReading?) {
-        val ref = reference ?: return
-        if (!motionCheck || map == null || now - lastMotionCheck < 400) return
-        lastMotionCheck = now
-        val cur = motionFrame(frame)
-        if (cur.size != ref.size) return
-        var hx0 = 2f
-        var hx1 = -1f
-        var hy0 = 2f
-        var hy1 = -1f
+    /** Re-locates the panel a few times a second so the keys stay on it while the phone moves in a hand. */
+    private fun follow(now: Long, frame: Bitmap, hand: FingerReading?) {
+        val b = base ?: return
+        val ref = trackRef ?: return
+        if (now - lastTrack < 250) return
+        lastTrack = now
+        val cur = grayFrom(frame)
+        var mask: Rect? = null
         if (hand != null) {
+            var x0 = 1f; var y0 = 1f; var x1 = 0f; var y1 = 0f
             for (i in 0 until 21) {
-                val x = hand.landmarks[i * 2]
-                val y = hand.landmarks[i * 2 + 1]
-                hx0 = min(hx0, x); hx1 = maxOf(hx1, x)
-                hy0 = min(hy0, y); hy1 = maxOf(hy1, y)
+                val x = hand.landmarks[i * 2]; val y = hand.landmarks[i * 2 + 1]
+                x0 = min(x0, x); y0 = min(y0, y); x1 = maxOf(x1, x); y1 = maxOf(y1, y)
             }
-            // The arm extends beyond the landmarks, so mask generously.
-            hx0 -= 0.12f; hx1 += 0.12f; hy0 -= 0.12f; hy1 = 1f
+            mask = Rect(x0 - 0.08f, y0 - 0.08f, x1 + 0.08f, 1f)
         }
-        var sum = 0L
-        var n = 0
-        for (y in 0 until motionH) {
-            for (x in 0 until motionW) {
-                val nx = x.toFloat() / motionW
-                val ny = y.toFloat() / motionH
-                if (nx in hx0..hx1 && ny in hy0..hy1) continue
-                sum += abs(cur[y * motionW + x] - ref[y * motionW + x])
-                n++
-            }
+        var a = track(ref, cur, trackState, mask)
+        if (a.confidence < 0.35 && now - lastReacquire > 1000) {
+            // Lost it: try a full search to find the panel again.
+            lastReacquire = now
+            val wide = align(ref.gray, cur)
+            if (wide.confidence > a.confidence) a = wide
         }
-        val diff = if (n > 0) sum.toFloat() / n else 0f
-        if (diff > 18) {
-            if (movedSince == 0L) movedSince = now
-            if (now - movedSince > 1500) {
-                movedSince = 0
-                reference = cur
-                events.onPanelMoved()
+        if (a.confidence >= 0.35) {
+            trackState = a
+            lowSince = 0
+            map = PanelMap(b.name, b.buttons.map { Button(it.id, it.label, moveBox(it.box, a)) }, b.display?.let { moveBox(it, a) }, b.source, b.ms, b.createdAt)
+            if (lost) {
+                lost = false
+                events.onLost(false)
             }
         } else {
-            movedSince = 0
+            if (lowSince == 0L) lowSince = now
+            if (!lost && now - lowSince > 900) {
+                lost = true
+                debouncer.reset()
+                events.onButton(null)
+                events.onLost(true)
+            }
         }
     }
 
